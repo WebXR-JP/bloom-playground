@@ -25,12 +25,24 @@ const bloomPass = new UnrealBloomPass(
 );
 renderer.setEffects([bloomPass]);
 
-// ─── Scene / Camera ──────────────────────────────────────────────────────────
+// ─── Scene ───────────────────────────────────────────────────────────────────
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x000000);
 
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 100);
-camera.position.set(0, 1.6, 3);
+camera.position.set(0, 1.6, 0);
+
+// ─── Player Rig（VR視点移動用）────────────────────────────────────────────────
+// camera と controller をまとめて移動するための親 Group
+const playerRig = new THREE.Group();
+playerRig.position.set(0, 0, 3);
+scene.add(playerRig);
+playerRig.add(camera);
+
+const controller0 = renderer.xr.getController(0);
+const controller1 = renderer.xr.getController(1);
+playerRig.add(controller0);
+playerRig.add(controller1);
 
 // ─── Lights ──────────────────────────────────────────────────────────────────
 const ambientLight = new THREE.AmbientLight(0xffffff, 0.1);
@@ -51,7 +63,7 @@ scene.add(glowSphere);
 
 // 発光する小さいオービット球群
 const orbitColors = [0xff2200, 0x00aaff, 0x22ff44, 0xffcc00, 0xee00ff];
-const orbitSpheres = orbitColors.map((color, i) => {
+const orbitSpheres = orbitColors.map((color) => {
   const mesh = new THREE.Mesh(
     new THREE.SphereGeometry(0.08, 16, 16),
     new THREE.MeshStandardMaterial({
@@ -105,6 +117,16 @@ const labelMesh = new THREE.Mesh(
 labelMesh.position.set(0, 2.5, -1.5);
 scene.add(labelMesh);
 
+// ─── Locomotion state ─────────────────────────────────────────────────────────
+const MOVE_SPEED = 0.05;
+const SNAP_ANGLE = Math.PI / 6; // 30度
+const _fwd = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+const _headBefore = new THREE.Vector3();
+const _headAfter = new THREE.Vector3();
+let snapCooldown = false;
+
 // ─── Animation ───────────────────────────────────────────────────────────────
 const clock = new THREE.Clock();
 
@@ -129,6 +151,46 @@ renderer.setAnimationLoop(() => {
   // Bloom強度も微妙に変動させてデバッグしやすく
   bloomPass.strength = 0.8 + Math.sin(t * 0.5) * 0.2;
   updateLabel();
+
+  // ─── VR Locomotion ─────────────────────────────────────────────────────────
+  const xrSession = renderer.xr.getSession();
+  if (xrSession) {
+    for (const source of xrSession.inputSources) {
+      if (!source.gamepad) continue;
+      const axes = source.gamepad.axes;
+      const ax = axes[2] ?? 0; // 左右
+      const ay = axes[3] ?? 0; // 前後
+
+      if (source.handedness === 'left') {
+        // 左スティック: 頭の向き基準でスムーズ移動
+        if (Math.abs(ax) > 0.15 || Math.abs(ay) > 0.15) {
+          camera.getWorldDirection(_fwd);
+          _fwd.y = 0;
+          _fwd.normalize();
+          _right.crossVectors(_fwd, _up);
+
+          playerRig.position.addScaledVector(_fwd, -ay * MOVE_SPEED);
+          playerRig.position.addScaledVector(_right, ax * MOVE_SPEED);
+        }
+      } else if (source.handedness === 'right') {
+        // 右スティック: 頭の位置を軸にスナップターン（30°）
+        if (Math.abs(ax) > 0.7 && !snapCooldown) {
+          camera.getWorldPosition(_headBefore);
+
+          playerRig.rotation.y += -Math.sign(ax) * SNAP_ANGLE;
+          playerRig.updateMatrixWorld();
+
+          camera.getWorldPosition(_headAfter);
+          // 頭が動いた分だけ Rig をずらして頭の位置を固定
+          playerRig.position.add(_headBefore.sub(_headAfter));
+
+          snapCooldown = true;
+        } else if (Math.abs(ax) < 0.3) {
+          snapCooldown = false;
+        }
+      }
+    }
+  }
 
   renderer.render(scene, camera);
 });
